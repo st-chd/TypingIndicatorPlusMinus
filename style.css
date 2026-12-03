@@ -54,14 +54,14 @@
        whose height is 0: anchor from the top with the window height, not with bottom */
     top: calc(var(--doc-height, 100dvh) - var(--tip-float-offset, 80px));
     bottom: auto;
-    left: 50%;
-    transform: translate(-50%, -100%) translateY(8px);
+    left: 10px; /* JS places it left/center/right of the input area */
+    transform: translateY(-100%) translateY(8px);
     margin: 0;
     z-index: 9999;
 }
 
 .typing-position-floating.visible {
-    transform: translate(-50%, -100%);
+    transform: translateY(-100%);
 }
 
 /* === Content Wrapper === */
@@ -124,10 +124,10 @@
 }
 
 .typing-avatar.pulsing {
-    animation: avatarPulse 1.8s ease-in-out infinite;
+    animation: tip-avatar-pulse 1.8s ease-in-out infinite;
 }
 
-@keyframes avatarPulse {
+@keyframes tip-avatar-pulse {
 
     0%,
     100% {
@@ -144,11 +144,11 @@
 /* === Thinking Mode === */
 .typing-thinking-icon {
     font-size: 18px;
-    animation: thinking-pulse 1.5s ease-in-out infinite;
+    animation: tip-thinking-pulse 1.5s ease-in-out infinite;
     margin-left: 4px;
 }
 
-@keyframes thinking-pulse {
+@keyframes tip-thinking-pulse {
 
     0%,
     100% {
@@ -322,10 +322,10 @@
 
 /* === Animation Theme: Playful === */
 .typing-theme-playful .typing-content-wrapper {
-    animation: playfulFloat 2.5s ease-in-out infinite;
+    animation: tip-playful-float 2.5s ease-in-out infinite;
 }
 
-@keyframes playfulFloat {
+@keyframes tip-playful-float {
 
     0%,
     100% {
@@ -363,6 +363,96 @@
     cursor: pointer;
 }
 
+/* Collapsible sections (일반, 캐릭터 표시, ... and 🎨 색상 inside 스타일)
+   A faint tint of the theme's text color: slightly darker on light themes, slightly lighter on dark ones */
+.tip-settings .tip-drawer {
+    margin-top: 8px;
+    padding: 8px;
+    background: color-mix(in srgb, var(--SmartThemeBodyColor) 5%, transparent);
+    border-radius: 6px;
+}
+
+/* Sits inside 스타일, so its tint adds up: keep it a little lighter */
+.tip-settings .tip-drawer.tip-color-drawer {
+    background: color-mix(in srgb, var(--SmartThemeBodyColor) 4%, transparent);
+}
+
+.tip-settings .tip-drawer-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    cursor: pointer;
+    padding: 4px 0;
+}
+
+.tip-settings .tip-drawer-header > span:first-child {
+    font-weight: 600;
+    font-size: 12px;
+}
+
+.tip-settings .tip-drawer-header > i {
+    font-size: 10px;
+    transition: transform 0.2s;
+}
+
+.tip-settings .tip-drawer.open > .tip-drawer-header > i {
+    transform: rotate(180deg);
+}
+
+.tip-settings .tip-drawer-content {
+    display: none;
+    margin-top: 8px;
+}
+
+.tip-settings .tip-drawer.open > .tip-drawer-content {
+    display: block;
+}
+
+/* Color rows: name on the left, color box on the right */
+.tip-settings .tip-color-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 36px;
+    margin-bottom: 8px;
+}
+
+.tip-settings .tip-color-label {
+    display: inline-flex;
+    align-items: center;
+    white-space: pre;
+    font-size: 12px;
+    opacity: 0.9;
+}
+
+.tip-settings .tip-color-box {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+/* "테마 따라가기" checkbox inside the border row's parentheses */
+.tip-settings .tip-theme-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin: 0 1px;
+    font-size: 12px;
+}
+
+.tip-settings .tip-theme-toggle input[type="checkbox"] {
+    margin: 0;
+}
+
+.tip-settings .tip-divider {
+    border-top: 1px solid rgba(255, 255, 255, 0.1);
+    margin: 10px 0;
+}
+
+.tip-settings .tip-icon-input {
+    width: 60px;
+}
+
 .typing-setting-row small {
     font-size: 11px;
 }
@@ -374,7 +464,8 @@
     opacity: 0.6;
 }
 
-.typing-user-indicator.right-aligned {
+/* Stronger than the mobile margin rules below */
+.typing_indicator_plus_minus.typing-user-indicator.right-aligned {
     margin-left: auto;
     margin-right: 10px;
     width: fit-content;
@@ -437,7 +528,6 @@
         --tip-float-offset: 60px;
         bottom: auto;
         margin: 0;
-        left: 50%;
         right: auto;
         max-width: calc(100vw - 20px);
     }
@@ -608,10 +698,10 @@
         transform: none !important;
     }
 
-    /* Floating needs its transform to stay centered */
+    /* Floating needs its transform to sit above the input area */
     .typing_indicator_plus_minus.typing-position-floating,
     .typing_indicator_plus_minus.typing-position-floating.visible {
-        transform: translate(-50%, -100%) !important;
+        transform: translateY(-100%) !important;
     }
 
     .typing-avatar.pulsing {

@@ -54,7 +54,7 @@ const OLD_MODULE = 'typing_indicator_plus'; // key used before the rename
 // 예전 버전이 저장했지만 이제 어떤 기능도 읽지 않는 키
 const OBSOLETE_KEYS = [
     'groupChatSupport', 'userDeleteSoundEnabled', 'userCustomSoundFile', 'customDeleteSoundFile',
-    'glowGradient', 'glowColor2', 'userGlowColor2',
+    'glowGradient', 'glowColor2', 'userGlowColor2', 'charFloatAlign',
 ];
 
 /**
@@ -78,6 +78,7 @@ const defaultSettings = {
     style: 'discord',
     bubbleBare: true,
     position: 'inline',
+    charLeftAlign: false, // floating: left of the input area instead of centered
     animationTheme: 'smooth',
     mobileMode: true,
 
@@ -841,37 +842,20 @@ function showTypingIndicator(type, _args, dryRun) {
         typingIndicator.id = 'typing_indicator_plus_minus';
     }
 
-    typingIndicator.className = `typing_indicator_plus_minus typing-position-${settings.position} typing-style-${settings.style} typing-theme-${settings.animationTheme} ${getOptionClasses(settings)}${isNew ? '' : ' visible'}`;
+    typingIndicator.className = `${indicatorClass(settings, false)}${isNew ? '' : ' visible'}`;
     applyOptionVars(typingIndicator, settings, false);
     typingIndicator.style.setProperty('--indicator-glow', settings.glowEnabled !== false ? settings.glowColor : 'transparent');
     typingIndicator.innerHTML = generateIndicatorHTML(settings, false, isCharThinking);
     isIndicatorVisible = true;
 
-    // Floating lives outside #chat: a theme blur on #chat would make it the box that
-    // position: fixed is measured against, and #chat also clips its content
-    const parent = settings.position === 'floating' ? document.body : chat;
-
-    placeFloatingIndicator(typingIndicator, settings);
-
+    mountIndicator(typingIndicator, settings);
     if (isNew) {
-        // Check scroll position BEFORE adding
-        const scrollThreshold = 100;
-        const wasAtBottom = chat.scrollHeight - chat.scrollTop - chat.clientHeight < scrollThreshold;
-
-        parent.appendChild(typingIndicator);
-
         // Force reflow then add visible class for animation
         typingIndicator.offsetHeight;
         typingIndicator.classList.add('visible');
-
-        if (wasAtBottom) {
-            requestAnimationFrame(() => {
-                chat.scrollTop = chat.scrollHeight;
-            });
-        }
-    } else if (typingIndicator.parentElement !== parent) {
-        parent.appendChild(typingIndicator); // position changed while it was still shown
     }
+    watchIndicator(typingIndicator);
+    placeIndicators();
 
     // Play sound if enabled
     if (settings.soundEnabled) {
@@ -893,18 +877,153 @@ function showTypingIndicator(type, _args, dryRun) {
 }
 
 /**
- * Floating sits just above the input area, whose height changes (textarea, QR bar,
- * the user typing indicator above #send_form).
- * @param {HTMLElement|null} el
+ * Classes of the character (isUser false) or user indicator, without the visible/hiding state.
+ * @param {TypingIndicatorSettings} settings
+ * @param {boolean} isUser
+ */
+function indicatorClass(settings, isUser) {
+    const user = isUser ? ` typing-user-indicator${settings.userRightAlign ? ' right-aligned' : ''}` : '';
+    return `typing_indicator_plus_minus${user} typing-position-${settings.position} typing-style-${settings.style} typing-theme-${settings.animationTheme} ${getOptionClasses(settings)}`;
+}
+
+/**
+ * Puts an indicator where its position wants it: floating lives in <body> (a theme blur on
+ * #chat would make #chat the box position: fixed is measured against, and #chat clips),
+ * the others at the end of #chat. The character one stays above the user one.
+ * @param {HTMLElement} el
  * @param {TypingIndicatorSettings} settings
  */
-function placeFloatingIndicator(el = document.getElementById('typing_indicator_plus_minus'), settings = getSettings()) {
-    if (!el) return;
-    const formSheld = document.getElementById('form_sheld');
-    if (settings.position === 'floating' && formSheld) {
-        el.style.top = `${Math.round(formSheld.getBoundingClientRect().top) - 10}px`;
-    } else {
-        el.style.removeProperty('top');
+function mountIndicator(el, settings) {
+    const chat = document.getElementById('chat');
+    const parent = settings.position === 'floating' ? document.body : chat;
+    if (!parent || el.parentElement === parent) return;
+
+    const wasAtBottom = chat && chat.scrollHeight - chat.scrollTop - chat.clientHeight < 100;
+    const userEl = document.getElementById('typing_indicator_user');
+    if (el !== userEl && userEl?.parentElement === parent) parent.insertBefore(el, userEl);
+    else parent.appendChild(el);
+
+    if (parent === chat && wasAtBottom) {
+        requestAnimationFrame(() => { chat.scrollTop = chat.scrollHeight; });
+    }
+}
+
+/** @param {HTMLElement} el */
+function indicatorBox(el) {
+    return (el.firstElementChild ?? el).getBoundingClientRect();
+}
+
+/**
+ * Floating: just above the input area, left/center/right of it. Floating and
+ * "하단 고정" both stack the character indicator above the user one when they would overlap.
+ */
+function placeIndicators() {
+    const settings = getSettings();
+    const charEl = document.getElementById('typing_indicator_plus_minus');
+    const userEl = document.getElementById('typing_indicator_user');
+    for (const el of [charEl, userEl]) {
+        el?.style.removeProperty('top');
+        el?.style.removeProperty('left');
+        el?.style.removeProperty('bottom');
+    }
+    const gap = 6;
+
+    if (settings.position === 'floating') {
+        const form = document.getElementById('form_sheld')?.getBoundingClientRect();
+        const area = form ?? { left: 0, right: window.innerWidth, top: window.innerHeight - 70 };
+        /** @param {HTMLElement} el @param {string} align */
+        const xFor = (el, align) => {
+            const w = el.offsetWidth;
+            const x = align === 'left' ? area.left + 10
+                : align === 'right' ? area.right - 10 - w
+                    : (area.left + area.right - w) / 2;
+            return Math.round(Math.max(4, Math.min(x, window.innerWidth - w - 4)));
+        };
+        let userBox = null;
+        if (userEl?.classList.contains('typing-position-floating')) {
+            const x = xFor(userEl, settings.userRightAlign ? 'right' : 'center');
+            const bottom = Math.round(area.top) - 10;
+            userEl.style.left = `${x}px`;
+            userEl.style.top = `${bottom}px`;
+            userBox = { left: x, right: x + userEl.offsetWidth, top: bottom - userEl.offsetHeight };
+        }
+        if (charEl?.classList.contains('typing-position-floating')) {
+            const x = xFor(charEl, settings.charLeftAlign ? 'left' : 'center');
+            const overlaps = userBox && x < userBox.right && x + charEl.offsetWidth > userBox.left;
+            charEl.style.left = `${x}px`;
+            charEl.style.top = `${overlaps ? userBox.top - gap : Math.round(area.top) - 10}px`;
+        }
+        return;
+    }
+
+    // Both sticky at the bottom of #chat would sit on top of each other once scrolled up
+    if (settings.position === 'bottom' && charEl && userEl
+        && charEl.parentElement === userEl.parentElement && userEl.offsetHeight) {
+        const a = indicatorBox(charEl), b = indicatorBox(userEl);
+        if (a.left < b.right && a.right > b.left) {
+            const userBottom = parseFloat(getComputedStyle(userEl).bottom) || 0;
+            charEl.style.bottom = `${Math.round(userBottom + userEl.offsetHeight + gap)}px`;
+        }
+    }
+}
+
+// Floating follows the input area (textarea growing, QR bar, keyboard, window size)
+let indicatorObserver = null;
+const watchedIndicators = new Set();
+const onWindowResize = () => placeIndicators();
+
+/**
+ * Starts watching a shown indicator; the first one also starts watching the input area and the window.
+ * @param {HTMLElement} el
+ */
+function watchIndicator(el) {
+    if (watchedIndicators.has(el)) return;
+    if (!indicatorObserver) {
+        indicatorObserver = new ResizeObserver(() => placeIndicators());
+        const formSheld = document.getElementById('form_sheld');
+        if (formSheld) indicatorObserver.observe(formSheld);
+        window.addEventListener('resize', onWindowResize);
+    }
+    watchedIndicators.add(el);
+    indicatorObserver.observe(el);
+}
+
+/** Stops watching indicators that left the page (removed, or cleared with the chat); everything once none is left. */
+function unwatchIndicators() {
+    for (const el of watchedIndicators) {
+        if (el.isConnected) continue;
+        indicatorObserver?.unobserve(el);
+        watchedIndicators.delete(el);
+    }
+    if (watchedIndicators.size || !indicatorObserver) return;
+    indicatorObserver.disconnect();
+    indicatorObserver = null;
+    window.removeEventListener('resize', onWindowResize);
+}
+
+/**
+ * Settings changed while an indicator is up: redraw it in place, keeping its state.
+ * @param {TypingIndicatorSettings} settings
+ */
+function updateLiveIndicators(settings) {
+    const items = [
+        [document.getElementById('typing_indicator_plus_minus'), false],
+        [document.getElementById('typing_indicator_user'), true],
+    ];
+    let changed = false;
+    for (const [el, isUser] of items) {
+        if (!el || el.classList.contains('hiding')) continue;
+        const state = ['visible', 'paused'].filter(c => el.classList.contains(c));
+        el.className = [indicatorClass(settings, isUser), ...state].join(' ');
+        applyOptionVars(el, settings, isUser);
+        const glow = isUser ? (settings.userGlowColor || '#5cb85c') : settings.glowColor;
+        el.style.setProperty('--indicator-glow', settings.glowEnabled !== false ? glow : 'transparent');
+        el.innerHTML = generateIndicatorHTML(settings, isUser, isUser ? false : isCharThinking);
+        mountIndicator(el, settings);
+        changed = true;
+    }
+    if (changed) {
+        placeIndicators();
     }
 }
 
@@ -1095,6 +1214,7 @@ function schedulePause(settings) {
 function hideTypingIndicator() {
     isIndicatorVisible = false;
     clearTimers();
+    unwatchIndicators(); // a chat change clears #chat, indicators included
 
     const typingIndicator = document.getElementById('typing_indicator_plus_minus');
     if (typingIndicator) {
@@ -1104,7 +1224,11 @@ function hideTypingIndicator() {
         clearTimeout(hideRemoveTimer);
         hideRemoveTimer = setTimeout(() => {
             const el = document.getElementById('typing_indicator_plus_minus');
-            if (el?.classList.contains('hiding')) el.remove();
+            if (el?.classList.contains('hiding')) {
+                el.remove();
+                unwatchIndicators();
+                placeIndicators();
+            }
         }, 250);
     }
 }
@@ -1183,8 +1307,9 @@ function getCurrentPersonaKey() {
  * Redraws the settings preview with the current settings.
  */
 function refreshPreview() {
-    if (!previewBox) return;
     const settings = getSettings();
+    updateLiveIndicators(settings);
+    if (!previewBox) return;
     clearStuckDrawerHeight(previewBox.parentElement);
 
     previewBox.style.display = settings.showPreview === false ? 'none' : '';
@@ -1301,51 +1426,21 @@ function addExtensionSettings(settings) {
         return row;
     };
 
-    const createColorPicker = (label, value, onChange) => {
-        const row = document.createElement('div');
-        row.classList.add('typing-setting-row');
-        const lbl = document.createElement('label');
-        lbl.textContent = label;
-        const input = document.createElement('input');
-        input.type = 'color';
-        input.classList.add('text_pole');
-        input.value = value;
-        input.style.height = '30px';
-        input.style.cursor = 'pointer';
-        input.addEventListener('input', () => { onChange(input.value); saveSettingsDebounced(); refreshPreview(); });
-        row.append(lbl, input);
-        return row;
-    };
-
-    // Helper to create category header
-    const createHeader = (text) => {
-        const header = document.createElement('div');
-        header.style.cssText = 'font-weight:bold;margin-top:12px;margin-bottom:4px;padding-bottom:4px;border-bottom:1px solid rgba(255,255,255,0.1);font-size:13px;';
-        header.textContent = text;
-        return header;
-    };
-
-    // Helper to create collapsible drawer section
-    const createDrawerSection = (title, startOpen = false) => {
+    // Collapsible section; looks live in style.css (.tip-drawer), the .open class shows the content
+    const createDrawerSection = (title, startOpen = false, extraClass = '') => {
         const drawer = document.createElement('div');
-        drawer.style.cssText = 'margin-top:8px;padding:8px;background:rgba(0,0,0,0.15);border-radius:6px;';
+        drawer.className = `tip-drawer ${extraClass}`.trim();
+        drawer.classList.toggle('open', startOpen);
 
         const header = document.createElement('div');
-        header.style.cssText = 'display:flex;align-items:center;justify-content:space-between;cursor:pointer;padding:4px 0;';
-        header.innerHTML = `<span style="font-weight:600;font-size:12px;">${title}</span><i class="fa-solid fa-chevron-down" style="font-size:10px;transition:transform 0.2s;"></i>`;
+        header.className = 'tip-drawer-header';
+        header.innerHTML = `<span>${title}</span><i class="fa-solid fa-chevron-down"></i>`;
 
         const content = document.createElement('div');
-        content.style.cssText = startOpen ? 'display:block;margin-top:8px;' : 'display:none;margin-top:8px;';
+        content.className = 'tip-drawer-content';
 
-        if (startOpen) {
-            header.querySelector('i').style.transform = 'rotate(180deg)';
-        }
-
-        let isOpen = startOpen;
         header.addEventListener('click', () => {
-            isOpen = !isOpen;
-            content.style.display = isOpen ? 'block' : 'none';
-            header.querySelector('i').style.transform = isOpen ? 'rotate(180deg)' : '';
+            drawer.classList.toggle('open');
             clearStuckDrawerHeight(inlineDrawerContent);
         });
 
@@ -1398,7 +1493,10 @@ function addExtensionSettings(settings) {
             { value: 'bottom', label: '하단 고정' },
             { value: 'inline', label: '메시지 뒤' },
             { value: 'floating', label: '떠 있음' },
-        ], settings.position, v => settings.position = v)
+        ], settings.position, v => {
+            settings.position = v;
+            charAlignRow.style.display = v === 'floating' ? '' : 'none';
+        })
     );
 
     generalDrawer.content.append(
@@ -1413,6 +1511,11 @@ function addExtensionSettings(settings) {
     // ========== CHARACTER INDICATOR ==========
     const charDrawer = createDrawerSection('🤖 캐릭터 표시');
     inlineDrawerContent.append(charDrawer.drawer);
+
+    // Floating only: where above the input area
+    const charAlignRow = createCheckbox('왼쪽 정렬', !!settings.charLeftAlign, v => settings.charLeftAlign = v);
+    charAlignRow.style.display = settings.position === 'floating' ? '' : 'none';
+    charDrawer.content.append(charAlignRow);
 
     const charOwnRow = createCheckbox('', false, v => {
         const key = getEditableCharKey();
@@ -1478,10 +1581,9 @@ function addExtensionSettings(settings) {
     thinkingIconLabel.textContent = '생각 중 아이콘';
     const thinkingIconInput = document.createElement('input');
     thinkingIconInput.type = 'text';
-    thinkingIconInput.classList.add('text_pole');
+    thinkingIconInput.classList.add('text_pole', 'tip-icon-input');
     thinkingIconInput.value = settings.thinkingIcon || '🧠';
     thinkingIconInput.placeholder = '🧠';
-    thinkingIconInput.style.width = '60px';
     thinkingIconInput.addEventListener('input', () => { settings.thinkingIcon = thinkingIconInput.value; saveSettingsDebounced(); refreshPreview(); });
     thinkingIconRow.append(thinkingIconLabel, thinkingIconInput);
     charDrawer.content.append(hideFor(thinkingIconRow, ['pulsing_avatar']));
@@ -1572,7 +1674,7 @@ function addExtensionSettings(settings) {
     userDrawer.content.append(userSoundThemeRow);
 
     // ========== VISUAL EFFECTS ==========
-    const visualDrawer = createDrawerSection('✨ 효과');
+    const visualDrawer = createDrawerSection('✨ 스타일');
     inlineDrawerContent.append(visualDrawer.drawer);
 
     // Speech bubble only: first, since it decides where border/background go
@@ -1644,26 +1746,7 @@ function addExtensionSettings(settings) {
 
 
     // ===== COLLAPSIBLE COLOR SETTINGS DRAWER =====
-    const colorDrawer = document.createElement('div');
-    colorDrawer.className = 'tip-color-drawer';
-    colorDrawer.style.cssText = 'margin-top:8px;padding:8px;background:rgba(0,0,0,0.2);border-radius:6px;';
-
-    // Drawer toggle header
-    const colorDrawerHeader = document.createElement('div');
-    colorDrawerHeader.style.cssText = 'display:flex;align-items:center;justify-content:space-between;cursor:pointer;padding:4px 0;';
-    colorDrawerHeader.innerHTML = '<span style="font-weight:600;font-size:12px;">🎨 색상</span><i class="fa-solid fa-chevron-down" style="font-size:10px;transition:transform 0.2s;"></i>';
-
-    const colorDrawerContent = document.createElement('div');
-    colorDrawerContent.style.cssText = 'display:none;margin-top:8px;';
-
-    let colorDrawerOpen = false;
-    colorDrawerHeader.addEventListener('click', () => {
-        colorDrawerOpen = !colorDrawerOpen;
-        colorDrawerContent.style.display = colorDrawerOpen ? 'block' : 'none';
-        colorDrawerHeader.querySelector('i').style.transform = colorDrawerOpen ? 'rotate(180deg)' : '';
-    });
-
-    colorDrawer.append(colorDrawerHeader, colorDrawerContent);
+    const { drawer: colorDrawer, content: colorDrawerContent } = createDrawerSection('🎨 색상', false, 'tip-color-drawer');
 
     // Color picker, the same one ST's theme settings use (key: the setting it edits, for the reset button)
     const colorInputs = new Map();
@@ -1698,14 +1781,16 @@ function addExtensionSettings(settings) {
     };
 
     // Helper for color row with grid
-    const createColorRow = (label, colors) => {
+    // extra: shown after the label in parentheses, e.g. the border's theme checkbox
+    const createColorRow = (label, colors, extra = null) => {
         const row = document.createElement('div');
-        row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;';
+        row.className = 'tip-color-row';
         const lbl = document.createElement('span');
-        lbl.style.cssText = 'font-size:12px;opacity:0.9;';
+        lbl.className = 'tip-color-label';
         lbl.textContent = label;
+        if (extra) lbl.append(' (', extra, ')');
         const colorBox = document.createElement('div');
-        colorBox.style.cssText = 'display:flex;align-items:center;gap:6px;';
+        colorBox.className = 'tip-color-box';
         colors.forEach(c => colorBox.appendChild(c));
         row.append(lbl, colorBox);
         return row;
@@ -1726,8 +1811,7 @@ function addExtensionSettings(settings) {
     const themeToggles = new Map();
     const createThemeToggle = (key, picker) => {
         const wrapper = document.createElement('label');
-        wrapper.classList.add('checkbox_label');
-        wrapper.style.cssText = 'font-size:12px;';
+        wrapper.classList.add('checkbox_label', 'tip-theme-toggle');
         const input = document.createElement('input');
         input.type = 'checkbox';
         input.checked = !!settings[key];
@@ -1738,7 +1822,7 @@ function addExtensionSettings(settings) {
             saveSettingsDebounced(); refreshPreview();
         });
         const span = document.createElement('span');
-        span.textContent = '테마';
+        span.textContent = '테마 따라가기';
         wrapper.append(input, span);
         themeToggles.set(key, input);
         return wrapper;
@@ -1748,8 +1832,8 @@ function addExtensionSettings(settings) {
     const borderColorBox = document.createElement('div');
     borderColorBox.style.display = settings.borderEnabled ? '' : 'none';
     borderColorBox.append(
-        createColorRow('캐릭터 테두리', [createThemeToggle('charBorderTheme', charBorderPicker), charBorderPicker]),
-        createColorRow('사용자 테두리', [createThemeToggle('userBorderTheme', userBorderPicker), userBorderPicker]),
+        createColorRow('캐릭터 테두리', [charBorderPicker], createThemeToggle('charBorderTheme', charBorderPicker)),
+        createColorRow('사용자 테두리', [userBorderPicker], createThemeToggle('userBorderTheme', userBorderPicker)),
     );
     colorDrawerContent.append(borderColorBox);
 
@@ -1777,7 +1861,7 @@ function addExtensionSettings(settings) {
 
     // Divider
     const divider = document.createElement('div');
-    divider.style.cssText = 'border-top:1px solid rgba(255,255,255,0.1);margin:10px 0;';
+    divider.className = 'tip-divider';
     nameColorBox.append(divider);
 
     // Character Name colors
@@ -1818,7 +1902,7 @@ function addExtensionSettings(settings) {
     resetColorsButton.textContent = '초기화';
     resetColorsButton.addEventListener('click', async (event) => {
         event.stopPropagation(); // don't fold the section
-        const result = await callGenericPopup('<h3>초기화하시겠습니까?</h3>효과 설정이 처음으로 돌아갑니다.', POPUP_TYPE.CONFIRM, '', { okButton: '초기화', cancelButton: '취소' });
+        const result = await callGenericPopup('<h3>초기화하시겠습니까?</h3>스타일 설정이 처음으로 돌아갑니다.', POPUP_TYPE.CONFIRM, '', { okButton: '초기화', cancelButton: '취소' });
         if (result !== POPUP_RESULT.AFFIRMATIVE) return;
 
         // Set each control and fire its own event, so the rows it shows or hides follow
@@ -2057,10 +2141,7 @@ function showUserTypingIndicator(event) {
 
         indicator = document.createElement('div');
         indicator.id = 'typing_indicator_user';
-        const alignClass = settings.userRightAlign ? 'right-aligned' : '';
-        // Floating is for the character indicator only: this one already sits right above the input
-        const positionClass = settings.position === 'floating' ? '' : `typing-position-${settings.position}`;
-        indicator.className = `typing_indicator_plus_minus typing-user-indicator ${positionClass} typing-style-${settings.style} typing-theme-${settings.animationTheme} ${getOptionClasses(settings)} ${alignClass} visible`;
+        indicator.className = `${indicatorClass(settings, true)} visible`;
         applyOptionVars(indicator, settings, true);
         indicator.innerHTML = htmlContent;
 
@@ -2071,11 +2152,9 @@ function showUserTypingIndicator(event) {
             indicator.style.setProperty('--indicator-glow', 'transparent');
         }
 
-        const sendForm = document.getElementById('send_form');
-        if (sendForm) {
-            sendForm.parentNode.insertBefore(indicator, sendForm);
-            placeFloatingIndicator();
-        }
+        mountIndicator(indicator, settings);
+        watchIndicator(indicator);
+        placeIndicators();
     }
 
     // Hide after configured timeout
@@ -2095,7 +2174,8 @@ function hideUserTypingIndicator() {
     const el = document.getElementById('typing_indicator_user');
     if (el) {
         el.remove();
-        placeFloatingIndicator();
+        unwatchIndicators();
+        placeIndicators();
     }
 }
 
