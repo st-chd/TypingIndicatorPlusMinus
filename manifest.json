@@ -1,0 +1,16 @@
+{
+    "display_name": "Typing Indicator+-",
+    "loading_order": 777,
+    "requires": [],
+    "optional": [],
+    "js": "index.js",
+    "css": "style.css",
+    "author": "CH",
+    "version": "1.0.0",
+    "homePage": "https://github.com/st-chd/TypingIndicatorPlusMinus",
+    "auto_update": false,
+    "i18n": {},
+    "hooks": {
+        "clean": "onClean"
+    }
+}
