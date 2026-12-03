@@ -1762,6 +1762,7 @@ function addExtensionSettings(settings) {
         if (extraClass) picker.className = extraClass;
         picker.setAttribute('button-width', '36px');
         picker.setAttribute('button-height', '36px');
+        picker.setAttribute('popup-position', 'right'); // the button sits at the row's right edge: open leftward
         let current = value;
         const setColor = (color) => {
             current = color;
