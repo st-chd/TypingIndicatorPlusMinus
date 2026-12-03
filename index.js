@@ -1643,7 +1643,7 @@ function addExtensionSettings(settings) {
         const personaKey = getCurrentPersonaKey();
         const personaOwn = personaKey ? customTexts.personas[personaKey] : null;
         personaOwnRow.style.display = personaKey ? '' : 'none';
-        personaOwnRow.querySelector('span').textContent = '페르소나 전용';
+        personaOwnRow.querySelector('span').textContent = `${name1 || '페르소나'} 전용`;
         personaOwnRow.querySelector('input').checked = !!personaOwn;
         userTextInput.value = personaOwn ? (personaOwn.typing ?? '') : settings.userCustomText;
     };
