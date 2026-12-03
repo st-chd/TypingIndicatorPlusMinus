@@ -42,13 +42,20 @@ import {
     characters,
     this_chid,
     getRequestHeaders,
+    getThumbnailUrl,
 } from '../../../../script.js';
 import { selected_group } from '../../../group-chats.js';
 import { extension_settings } from '../../../extensions.js';
 import { callGenericPopup, POPUP_TYPE, POPUP_RESULT } from '../../../popup.js';
+import { escapeHtml } from '../../../utils.js';
 
 const MODULE = 'typing_indicator_plus_minus';
 const OLD_MODULE = 'typing_indicator_plus'; // key used before the rename
+// 예전 버전이 저장했지만 이제 어떤 기능도 읽지 않는 키
+const OBSOLETE_KEYS = [
+    'groupChatSupport', 'userDeleteSoundEnabled', 'userCustomSoundFile', 'customDeleteSoundFile',
+    'glowGradient', 'glowColor2', 'userGlowColor2',
+];
 
 /**
  * @typedef {Object} TypingIndicatorSettings
@@ -92,9 +99,6 @@ const defaultSettings = {
     soundVolume: 0.3,
     customSoundFile: null,      // Old: base64 data URL (moved to user/files on load)
     customSoundPath: null,      // e.g. /user/files/typing-indicator-sound-123.mp3
-    userCustomSoundFile: null,  // Base64 data URL for user typing custom sound
-    userDeleteSoundEnabled: true,  // Play different sound on backspace
-    customDeleteSoundFile: null,   // Custom deletion sound upload
 
     // Animation
     simulatePauses: false,
@@ -106,7 +110,6 @@ const defaultSettings = {
     // v3.0.0 Features
     soundTheme: 'ios',
     showThinking: true,  // Experimental thinking detection
-    groupChatSupport: false,
     dynamicRhythm: false,      // More varied sound timing
     soundOnStreamStart: false, // Wait for streaming to start before playing sounds
     fallbackToSynthesized: true,  // Fall back to synthesized sounds if no audio files
@@ -119,17 +122,16 @@ const defaultSettings = {
     borderStyle: 'solid',
     charBorderColor: '#b1bdc4',
     userBorderColor: '#b1bdc4',
+    charBorderTheme: false, // follow the theme's border color
+    userBorderTheme: false,
     bgEnabled: false,
     charBgColor: '#ffffff',
     userBgColor: '#ffffff',
     textColorEnabled: false,
     charTextColor: '#384650',
     userTextColor: '#384650',
-    glowGradient: false,
     glowColor: '#738adb',
-    glowColor2: '#a855f7',
     userGlowColor: '#5cb85c',
-    userGlowColor2: '#22c55e',
     userRightAlign: false, // New feature: align user indicator to right
 
     // Name color settings
@@ -161,7 +163,7 @@ let pauseTimeout = null;
 let soundInterval = null;
 let isIndicatorVisible = false;
 let isCharThinking = false;
-let typingCharacters = new Set(); // For Group Chat support
+let hideRemoveTimer = null;
 let thinkingObserver = null;      // MutationObserver for thinking icon
 let soundsPendingStream = false;  // Flag for streaming-aware sounds
 
@@ -177,8 +179,6 @@ let audioCache = {
     // Legacy/custom
     delete: [],        // Fallback deletion sounds
     custom: null,      // Custom uploaded sound
-    userCustom: null,  // User typing custom sound
-    deleteCustom: null // Custom deletion sound
 };
 
 /**
@@ -192,6 +192,8 @@ async function loadBundledSound(filename) {
         const soundUrl = new URL(`./sounds/${filename}`, import.meta.url).href;
         const audio = new Audio(soundUrl);
         audio.addEventListener('canplaythrough', () => resolve(audio), { once: true });
+        // iOS는 사용자 조작 전에 미리 받지 않아 canplaythrough가 안 올 수 있음: 재생은 나중에 가능하니 그대로 넘김
+        setTimeout(() => resolve(audio), 3000);
         audio.addEventListener('error', (e) => {
             console.warn(`[TIP+-] Failed to load bundled sound: ${soundUrl}`, e);
             reject(e);
@@ -221,7 +223,8 @@ async function saveCustomSoundFile(dataUrl, fileName = '') {
         method: 'POST',
         headers: getRequestHeaders(),
         body: JSON.stringify({
-            name: `typing-indicator-sound-${Date.now()}.${ext}`,
+            // 같은 밀리초에 두 번 올리면 이름이 겹쳐 서로의 파일을 지울 수 있어 무작위 꼬리를 붙임
+            name: `typing-indicator-sound-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`,
             data: dataUrl.slice(dataUrl.indexOf(',') + 1),
         }),
     });
@@ -264,32 +267,20 @@ function loadCustomSound(dataUrl) {
 async function initAudioFiles() {
     const settings = getSettings();
 
-    // Try loading bundled Osu sounds (1-4.mp3)
-    for (let i = 1; i <= 4; i++) {
-        try {
-            const audio = await loadBundledSound(`osu-${i}.mp3`);
-            audioCache.osu.push(audio);
-        } catch (e) {
-            // Silently fail - will use synthesized sounds as fallback
-        }
-    }
-
-    // Try loading bundled iOS sounds (1-2.mp3)
-    for (let i = 1; i <= 2; i++) {
-        try {
-            const audio = await loadBundledSound(`ios-${i}.mp3`);
-            audioCache.ios.push(audio);
-        } catch (e) {
-            // Silently fail - will use synthesized sounds as fallback
-        }
-    }
-
-    // Load Osu key-specific sounds
-    try { audioCache.osuDelete = await loadBundledSound('osu-delete.mp3'); } catch (e) { }
-    try { audioCache.osuEnter = await loadBundledSound('osu-enter.mp3'); } catch (e) { }
-
-    // Load iOS key-specific sounds
-    try { audioCache.iosDelete = await loadBundledSound('ios-delete-1.mp3'); } catch (e) { }
+    // Missing files are skipped: synthesized sounds are the fallback
+    const load = (filename) => loadBundledSound(filename).catch(() => null);
+    const [osu, ios, osuDelete, osuEnter, iosDelete] = await Promise.all([
+        Promise.all([1, 2, 3, 4].map(i => load(`osu-${i}.mp3`))),
+        Promise.all([1, 2].map(i => load(`ios-${i}.mp3`))),
+        load('osu-delete.mp3'),
+        load('osu-enter.mp3'),
+        load('ios-delete-1.mp3'),
+    ]);
+    audioCache.osu = osu.filter(Boolean);
+    audioCache.ios = ios.filter(Boolean);
+    audioCache.osuDelete = osuDelete;
+    audioCache.osuEnter = osuEnter;
+    audioCache.iosDelete = iosDelete;
 
     // Load custom sounds if set (an old data URL is moved to user/files first)
     if (settings.customSoundFile && !settings.customSoundPath) {
@@ -305,12 +296,6 @@ async function initAudioFiles() {
         audioCache.custom = loadCustomSound(settings.customSoundPath);
     } else if (settings.customSoundFile) {
         audioCache.custom = loadCustomSound(settings.customSoundFile);
-    }
-    if (settings.userCustomSoundFile) {
-        audioCache.userCustom = loadCustomSound(settings.userCustomSoundFile);
-    }
-    if (settings.customDeleteSoundFile) {
-        audioCache.deleteCustom = loadCustomSound(settings.customDeleteSoundFile);
     }
 
     console.log(`[TIP+-] Audio initialized: ${audioCache.osu.length} Osu, ${audioCache.ios.length} iOS, Osu-specific: ${audioCache.osuDelete ? 'del' : '-'}/${audioCache.osuEnter ? 'enter' : '-'}`);
@@ -353,10 +338,9 @@ function getSettings() {
         return structuredClone(defaultSettings);
     }
 
-    // Settings used to live under the original extension's key: move them once
+    // Settings of the original Typing Indicator+ are copied once, not moved: it may still be installed
     if (extension_settings[MODULE] === undefined && extension_settings[OLD_MODULE] !== undefined) {
-        extension_settings[MODULE] = extension_settings[OLD_MODULE];
-        delete extension_settings[OLD_MODULE];
+        extension_settings[MODULE] = structuredClone(extension_settings[OLD_MODULE]);
         saveSettingsDebounced();
     }
 
@@ -368,6 +352,12 @@ function getSettings() {
         if (extension_settings[MODULE][key] === undefined) {
             extension_settings[MODULE][key] = defaultSettings[key];
         }
+    }
+
+    const staleKeys = OBSOLETE_KEYS.filter(key => key in extension_settings[MODULE]);
+    if (staleKeys.length) {
+        for (const key of staleKeys) delete extension_settings[MODULE][key];
+        saveSettingsDebounced();
     }
 
     return extension_settings[MODULE];
@@ -422,68 +412,22 @@ function isValidCharacterAvatar(src) {
 }
 
 /**
- * Get the character avatar URL - comprehensive selector approach
+ * Get the character avatar URL
  * @returns {string} Avatar URL or empty string
  */
 function getCharacterAvatar() {
-    // Method 1: Character avatar preview (MOST RELIABLE - always reflects current character)
-    const avatarPreview = document.querySelector('#avatar_load_preview');
-    if (avatarPreview && avatarPreview.src && isValidCharacterAvatar(avatarPreview.src)) {
-        console.log('[TIP+-] Avatar found from avatar_load_preview:', avatarPreview.src);
-        return avatarPreview.src;
+    // Group chat: the member about to speak, not the last message's speaker
+    const key = getCurrentCharKey();
+    if (key && key !== 'none') {
+        return getThumbnailUrl('avatar', key);
     }
 
-    // Method 2: Get from the most recent CHARACTER message (not user)
-    // SillyTavern marks character messages with is_user="false"
-    const charMsgs = document.querySelectorAll('#chat .mes[is_user="false"] .avatar img');
-    if (charMsgs.length > 0) {
-        const lastCharAvatar = charMsgs[charMsgs.length - 1];
-        if (lastCharAvatar && isValidCharacterAvatar(lastCharAvatar.src)) {
-            console.log('[TIP+-] Avatar found from last character message:', lastCharAvatar.src);
-            return lastCharAvatar.src;
-        }
-    }
-
-    // Method 3: Get avatar from last message block (more generic)
-    const lastMesBlock = document.querySelector('#chat .mes:last-child[is_user="false"]');
-    if (lastMesBlock) {
-        const avatarImg = lastMesBlock.querySelector('.avatar img, img.avatar');
-        if (avatarImg && isValidCharacterAvatar(avatarImg.src)) {
-            console.log('[TIP+-] Avatar found from last message block:', avatarImg.src);
-            return avatarImg.src;
-        }
-    }
-
-    // Method 4: Try getting from character info panel on the right
-    const rightPanelAvatar = document.querySelector('#rm_print_characters_block .avatar img');
-    if (rightPanelAvatar && isValidCharacterAvatar(rightPanelAvatar.src)) {
-        console.log('[TIP+-] Avatar found from right panel:', rightPanelAvatar.src);
-        return rightPanelAvatar.src;
-    }
-
-    // Method 5: Selected character in character list
-    const selectedChar = document.querySelector('.character_select.selected .avatar img');
-    if (selectedChar && isValidCharacterAvatar(selectedChar.src)) {
-        console.log('[TIP+-] Avatar found from selected character:', selectedChar.src);
-        return selectedChar.src;
-    }
-
-    // Method 6: Character popup header
-    const characterPopup = document.querySelector('#character_popup .avatar img');
-    if (characterPopup && isValidCharacterAvatar(characterPopup.src)) {
-        console.log('[TIP+-] Avatar found from character popup:', characterPopup.src);
-        return characterPopup.src;
-    }
-
-    // Method 7: Expression/sprite image as last resort
-    const expression = document.querySelector('#expression-image');
-    if (expression && expression.src && expression.style.display !== 'none' && isValidCharacterAvatar(expression.src)) {
-        console.log('[TIP+-] Avatar found from expression image:', expression.src);
-        return expression.src;
-    }
-
-    console.warn('[TIP+-] No valid character avatar found - will use fallback placeholder');
-    return '';
+    const candidates = [
+        document.querySelector('#avatar_load_preview'),
+        [...document.querySelectorAll('#chat .mes[is_user="false"] .avatar img')].pop(),
+        document.querySelector('.character_select.selected .avatar img'),
+    ];
+    return candidates.find(img => img && isValidCharacterAvatar(img.src))?.src ?? '';
 }
 
 /**
@@ -500,14 +444,7 @@ function playTypingSound(volume, theme = 'ios', isUser = false, key = null) {
     const isDelete = key === 'Backspace' || key === 'Delete';
     const isEnter = key === 'Enter';
 
-    // Priority 1: Custom deletion sound (if deleting)
-    if (isDelete && audioCache.deleteCustom) {
-        if (playAudioFile(audioCache.deleteCustom, volume)) {
-            return;
-        }
-    }
-
-    // Priority 2: Theme-specific key sounds
+    // Priority 1: Theme-specific key sounds
     if (theme === 'osu') {
         if (isDelete && audioCache.osuDelete && playAudioFile(audioCache.osuDelete, volume)) return;
         if (isEnter && audioCache.osuEnter && playAudioFile(audioCache.osuEnter, volume)) return;
@@ -515,15 +452,15 @@ function playTypingSound(volume, theme = 'ios', isUser = false, key = null) {
         if (isDelete && audioCache.iosDelete && playAudioFile(audioCache.iosDelete, volume)) return;
     }
 
-    // Priority 3: Custom uploaded sound
-    const customSound = isUser ? audioCache.userCustom : audioCache.custom;
+    // Priority 2: Custom uploaded sound (character only)
+    const customSound = isUser ? null : audioCache.custom;
     if (customSound) {
         if (playAudioFile(customSound, volume)) {
             return; // Successfully played custom sound
         }
     }
 
-    // Priority 4: Bundled audio files (with random variation for osu/ios)
+    // Priority 3: Bundled audio files (with random variation for osu/ios)
     if (theme === 'osu' && audioCache.osu.length > 0) {
         const sound = getRandomElement(audioCache.osu);
         if (playAudioFile(sound, volume)) {
@@ -536,7 +473,7 @@ function playTypingSound(volume, theme = 'ios', isUser = false, key = null) {
         }
     }
 
-    // Priority 5: Fall back to synthesized sounds (Web Audio API) - if enabled
+    // Priority 4: Fall back to synthesized sounds (Web Audio API) - if enabled
     if (settings.fallbackToSynthesized !== false) {
         playSynthesizedSound(volume, theme);
     }
@@ -679,71 +616,14 @@ function playSynthesizedSound(volume, theme) {
 }
 
 /**
- * Generate the dots animation SVG based on theme
- * @param {string} theme Animation theme
- * @param {string} style Visual style
+ * Dots SVG. The animation per theme comes from style.css (.typing-theme-*),
+ * since a <style> inside an inline SVG would apply to the whole page.
  * @returns {string} SVG HTML
  */
-function generateDotsAnimation(theme, style) {
-    const animations = {
-        smooth: {
-            keyframes: `
-                @keyframes smoothFade {
-                    0%, 100% { opacity: 0.2; transform: scale(1); }
-                    50% { opacity: 1; transform: scale(1.1); }
-                }
-            `,
-            timing: 'cubic-bezier(0.4, 0, 0.6, 1)',
-            duration: '1.4s',
-        },
-        playful: {
-            keyframes: `
-                @keyframes playfulBounce {
-                    0%, 100% { transform: translateY(0) scale(1); }
-                    50% { transform: translateY(-6px) scale(1.15); }
-                }
-            `,
-            timing: 'cubic-bezier(0.68, -0.55, 0.265, 1.55)',
-            duration: '0.7s',
-        },
-        minimal: {
-            keyframes: `
-                @keyframes minimalFade {
-                    0%, 100% { opacity: 0.3; }
-                    50% { opacity: 0.9; }
-                }
-            `,
-            timing: 'ease-in-out',
-            duration: '1.8s',
-        },
-        wave: {
-            keyframes: `
-                @keyframes waveDot {
-                    0%, 100% { transform: translateY(0); }
-                    25% { transform: translateY(-5px); }
-                    75% { transform: translateY(2px); }
-                }
-            `,
-            timing: 'ease-in-out',
-            duration: '1s',
-        },
-    };
-
-    const anim = animations[theme] || animations.smooth;
-    const animName = theme === 'playful' ? 'playfulBounce' :
-        theme === 'minimal' ? 'minimalFade' :
-            theme === 'wave' ? 'waveDot' : 'smoothFade';
-
-    // SVG dots for most styles
+function generateDotsAnimation() {
     return `
         <span class="typing-dots-container">
             <svg xmlns="http://www.w3.org/2000/svg" width="32" height="16" viewBox="0 0 32 16" style="overflow:visible;">
-                <style>
-                    ${anim.keyframes}
-                    .typing-dot-1 { animation: ${animName} ${anim.duration} ${anim.timing} 0s infinite; }
-                    .typing-dot-2 { animation: ${animName} ${anim.duration} ${anim.timing} 0.15s infinite; }
-                    .typing-dot-3 { animation: ${animName} ${anim.duration} ${anim.timing} 0.3s infinite; }
-                </style>
                 <circle class="typing-dot-1" cx="6" cy="8" r="3" fill="currentColor"/>
                 <circle class="typing-dot-2" cx="16" cy="8" r="3" fill="currentColor"/>
                 <circle class="typing-dot-3" cx="26" cy="8" r="3" fill="currentColor"/>
@@ -776,7 +656,10 @@ function getOptionClasses(settings) {
 function applyOptionVars(el, settings, isUser) {
     el.style.setProperty('--tip-border-width', `${Number(settings.borderWidth) || 0}px`);
     el.style.setProperty('--tip-border-style', settings.borderStyle || 'solid');
-    el.style.setProperty('--tip-border-color', (isUser ? settings.userBorderColor : settings.charBorderColor) || '#b1bdc4');
+    const borderTheme = isUser ? settings.userBorderTheme : settings.charBorderTheme;
+    el.style.setProperty('--tip-border-color', borderTheme
+        ? 'var(--SmartThemeBorderColor)'
+        : (isUser ? settings.userBorderColor : settings.charBorderColor) || '#b1bdc4');
     el.style.setProperty('--tip-bg', (isUser ? settings.userBgColor : settings.charBgColor) || '#ffffff');
     el.style.setProperty('--tip-text', (isUser ? settings.userTextColor : settings.charTextColor) || '#384650');
 }
@@ -796,21 +679,14 @@ function clearStuckDrawerHeight(content) {
  * @param {TypingIndicatorSettings} settings
  * @returns {string} HTML content
  */
-function generateIndicatorHTML(settings, isUser = false, isThinking = false, previewChar = null) {
-    let name = isUser ? (name1 || '사용자') : (previewChar?.name || name2 || '캐릭터');
+function generateIndicatorHTML(settings, isUser = false, isThinking = false, forPreview = false) {
+    const rawName = isUser ? (name1 || '사용자') : (name2 || '캐릭터');
+    // Names and texts can hold < " & (e.g. a quoted nickname): always inserted as text
+    const name = escapeHtml(rawName);
 
-    // Group Chat support: If multiple characters are typing, update name
-    if (!isUser && settings.groupChatSupport && typingCharacters.size > 1) {
-        const names = Array.from(typingCharacters);
-        if (names.length === 2) {
-            name = `${names[0]}, ${names[1]}`;
-        } else {
-            name = `${names[0]} 외 ${names.length - 1}명`;
-        }
-    }
-
-    // Own texts for this character / persona win over the shared ones
-    const charKey = previewChar ? previewChar.key : getCurrentCharKey();
+    // Own texts for this character / persona win over the shared ones.
+    // The preview follows what the inputs edit (shared texts with no chat or in a group)
+    const charKey = forPreview ? getEditableCharKey() : getCurrentCharKey();
     const charOwn = charKey ? customTexts.characters[charKey] : null;
     const personaKey = getCurrentPersonaKey();
     const personaOwn = personaKey ? customTexts.personas[personaKey] : null;
@@ -822,10 +698,10 @@ function generateIndicatorHTML(settings, isUser = false, isThinking = false, pre
             : (charOwn?.typing || settings.customText || '{{char}} 입력 중...'));
     const placeholder = isUser ? /\{\{user\}\}/gi : /\{\{char\}\}/gi;
 
-    const text = template.replace(placeholder, name);
+    const text = escapeHtml(template).replace(placeholder, () => name);
 
     // For Discord style, we need common text without the name
-    const textSuffix = template.replace(placeholder, '').trim();
+    const textSuffix = escapeHtml(template.replace(placeholder, '').trim());
 
     // Generate name color styling
     const nameColor1 = isUser ? (settings.userNameColor || '#5cb85c') : (settings.charNameColor || '#738adb');
@@ -837,24 +713,24 @@ function generateIndicatorHTML(settings, isUser = false, isThinking = false, pre
 
     const avatarUrl = isUser
         ? (settings.showUserAvatar ? getUserAvatar() : '')
-        : (settings.showAvatar ? (previewChar ? previewChar.avatar : getCharacterAvatar()) : '');
+        : (settings.showAvatar ? getCharacterAvatar() : '');
 
     // Use different dots/icon for thinking
-    const thinkingIconEmoji = settings.thinkingIcon || '🧠';
+    const thinkingIconEmoji = escapeHtml(settings.thinkingIcon || '🧠');
     const dots = isThinking && settings.showThinking
         ? `<div class="typing-thinking-icon">${thinkingIconEmoji}</div>`
-        : generateDotsAnimation(settings.animationTheme, settings.style);
+        : generateDotsAnimation();
 
     const avatarHTML = avatarUrl ? `
         <div class="typing-avatar ${settings.style === 'pulsing_avatar' ? 'pulsing' : ''}">
-            <img src="${avatarUrl}" alt="${name}" onerror="this.style.display='none'" />
+            <img src="${escapeHtml(avatarUrl)}" alt="${name}" onerror="this.style.display='none'" />
         </div>
     ` : '';
 
     // Fallback avatar with initial
     const fallbackAvatar = `
         <div class="typing-avatar pulsing placeholder">
-            <span>${name.charAt(0).toUpperCase()}</span>
+            <span>${escapeHtml(([...rawName][0] ?? '').toUpperCase())}</span>
         </div>
     `;
 
@@ -949,65 +825,52 @@ function showTypingIndicator(type, _args, dryRun) {
 
     // Clear any existing timers
     clearTimers();
+    // A new generation can start before the last one's fade-out removal (group chat: next member)
+    clearTimeout(hideRemoveTimer);
 
     // Rejoice Flow: Start as "Typing" until thinking is specifically detected
     isCharThinking = false;
 
-    // Track character for group chat
-    if (settings.groupChatSupport && _args && _args.character_name) {
-        typingCharacters.add(_args.character_name);
-    }
-
-    const htmlContent = generateIndicatorHTML(settings, false, isCharThinking);
-    const positionClass = `typing-position-${settings.position}`;
-    const styleClass = `typing-style-${settings.style}`;
-    const themeClass = `typing-theme-${settings.animationTheme}`;
-
-    // Check if indicator already exists
-    let typingIndicator = document.getElementById('typing_indicator_plus_minus');
-
-    if (typingIndicator) {
-        // Update existing
-        typingIndicator.innerHTML = htmlContent;
-        typingIndicator.className = `typing_indicator_plus_minus ${positionClass} ${styleClass} ${themeClass} ${getOptionClasses(settings)} visible`;
-        applyOptionVars(typingIndicator, settings, false);
-        return;
-    }
-
-    // Create new indicator
-    typingIndicator = document.createElement('div');
-    typingIndicator.id = 'typing_indicator_plus_minus';
-    typingIndicator.className = `typing_indicator_plus_minus ${positionClass} ${styleClass} ${themeClass} ${getOptionClasses(settings)} `;
-    applyOptionVars(typingIndicator, settings, false);
-    typingIndicator.innerHTML = htmlContent;
-
     const chat = document.getElementById('chat');
     if (!chat) return;
 
-    // Check scroll position BEFORE adding
-    const scrollThreshold = 100;
-    const wasAtBottom = chat.scrollHeight - chat.scrollTop - chat.clientHeight < scrollThreshold;
-
-    // Add to chat
-    chat.appendChild(typingIndicator);
-    isIndicatorVisible = true;
-
-    // Apply character glow color (or disable glow)
-    if (settings.glowEnabled !== false) {
-        typingIndicator.style.setProperty('--indicator-glow', settings.glowColor);
-    } else {
-        typingIndicator.style.setProperty('--indicator-glow', 'transparent');
+    let typingIndicator = document.getElementById('typing_indicator_plus_minus');
+    const isNew = !typingIndicator;
+    if (isNew) {
+        typingIndicator = document.createElement('div');
+        typingIndicator.id = 'typing_indicator_plus_minus';
     }
 
-    // Force reflow then add visible class for animation
-    typingIndicator.offsetHeight;
-    typingIndicator.classList.add('visible');
+    typingIndicator.className = `typing_indicator_plus_minus typing-position-${settings.position} typing-style-${settings.style} typing-theme-${settings.animationTheme} ${getOptionClasses(settings)}${isNew ? '' : ' visible'}`;
+    applyOptionVars(typingIndicator, settings, false);
+    typingIndicator.style.setProperty('--indicator-glow', settings.glowEnabled !== false ? settings.glowColor : 'transparent');
+    typingIndicator.innerHTML = generateIndicatorHTML(settings, false, isCharThinking);
+    isIndicatorVisible = true;
 
-    // Scroll to bottom if was at bottom
-    if (wasAtBottom) {
-        requestAnimationFrame(() => {
-            chat.scrollTop = chat.scrollHeight;
-        });
+    // Floating lives outside #chat: a theme blur on #chat would make it the box that
+    // position: fixed is measured against, and #chat also clips its content
+    const parent = settings.position === 'floating' ? document.body : chat;
+
+    placeFloatingIndicator(typingIndicator, settings);
+
+    if (isNew) {
+        // Check scroll position BEFORE adding
+        const scrollThreshold = 100;
+        const wasAtBottom = chat.scrollHeight - chat.scrollTop - chat.clientHeight < scrollThreshold;
+
+        parent.appendChild(typingIndicator);
+
+        // Force reflow then add visible class for animation
+        typingIndicator.offsetHeight;
+        typingIndicator.classList.add('visible');
+
+        if (wasAtBottom) {
+            requestAnimationFrame(() => {
+                chat.scrollTop = chat.scrollHeight;
+            });
+        }
+    } else if (typingIndicator.parentElement !== parent) {
+        parent.appendChild(typingIndicator); // position changed while it was still shown
     }
 
     // Play sound if enabled
@@ -1016,7 +879,6 @@ function showTypingIndicator(type, _args, dryRun) {
             // Defer sound until streaming starts
             soundsPendingStream = true;
         } else {
-            // Play immediately
             startTypingSounds(settings);
         }
     }
@@ -1025,16 +887,25 @@ function showTypingIndicator(type, _args, dryRun) {
     initThinkingObserver();
 
     // Simulate pauses
-    if (settings.simulatePauses && !isCharThinking) {
+    if (settings.simulatePauses) {
         schedulePause(settings);
     }
 }
 
 /**
- * Handle message chunk events
+ * Floating sits just above the input area, whose height changes (textarea, QR bar,
+ * the user typing indicator above #send_form).
+ * @param {HTMLElement|null} el
+ * @param {TypingIndicatorSettings} settings
  */
-function handleMessageChunk() {
-    // No longer needed for watchdog, but keeping for potential future use
+function placeFloatingIndicator(el = document.getElementById('typing_indicator_plus_minus'), settings = getSettings()) {
+    if (!el) return;
+    const formSheld = document.getElementById('form_sheld');
+    if (settings.position === 'floating' && formSheld) {
+        el.style.top = `${Math.round(formSheld.getBoundingClientRect().top) - 10}px`;
+    } else {
+        el.style.removeProperty('top');
+    }
 }
 
 /**
@@ -1098,27 +969,19 @@ function clearTimers() {
  */
 function initThinkingObserver() {
     const settings = getSettings();
-    if (!settings.showThinking) {
-        console.log('[TIP+-] showThinking is disabled, skipping observer');
-        return;
-    }
-    if (thinkingObserver) {
-        console.log('[TIP+-] Observer already running');
-        return;
-    }
+    if (!settings.showThinking || thinkingObserver) return;
 
     const chatContainer = document.getElementById('chat');
-    if (!chatContainer) {
-        console.log('[TIP+-] #chat not found!');
-        return;
-    }
+    if (!chatContainer) return;
 
     thinkingObserver = new MutationObserver((mutations) => {
         if (!isIndicatorVisible) return;
 
-        // Dynamic check: Find the current last message
-        const allMessages = chatContainer.querySelectorAll('.mes');
-        const currentLastMessage = allMessages.length > 0 ? allMessages[allMessages.length - 1] : null;
+        // Last message, found from the end: this runs for every streamed token
+        let currentLastMessage = chatContainer.lastElementChild;
+        while (currentLastMessage && !currentLastMessage.classList.contains('mes')) {
+            currentLastMessage = currentLastMessage.previousElementSibling;
+        }
 
         if (!currentLastMessage) return;
 
@@ -1165,8 +1028,8 @@ function initThinkingObserver() {
                         isCharThinking = true;
                         updateThinkingUI();
                     }
-                    // data-state="done" -> Switch to Typing
-                    else if (dataState === 'done' && isCharThinking) {
+                    // done / hidden (hidden-reasoning models) / none -> Switch to Typing
+                    else if (dataState !== 'thinking' && isCharThinking) {
                         isCharThinking = false;
                         updateThinkingUI();
                     }
@@ -1181,7 +1044,6 @@ function initThinkingObserver() {
         if (indicator) {
             const htmlContent = generateIndicatorHTML(settings, false, isCharThinking);
             indicator.innerHTML = htmlContent;
-            console.log('[TIP+-] Indicator UI updated');
         }
     }
 
@@ -1191,8 +1053,6 @@ function initThinkingObserver() {
         attributes: true,
         attributeFilter: ['data-state']
     });
-
-    console.log('[TIP+-] MutationObserver started successfully');
 }
 
 /**
@@ -1200,7 +1060,7 @@ function initThinkingObserver() {
  * @param {string} color Hex color
  */
 function updateActiveGlowColors(color) {
-    const indicators = document.querySelectorAll('.typing_indicator_plus_minus');
+    const indicators = document.querySelectorAll('.typing_indicator_plus_minus:not(.typing-user-indicator)');
     indicators.forEach(ind => {
         ind.style.setProperty('--indicator-glow', color);
     });
@@ -1241,9 +1101,10 @@ function hideTypingIndicator() {
         typingIndicator.classList.remove('visible');
         typingIndicator.classList.add('hiding');
 
-        setTimeout(() => {
+        clearTimeout(hideRemoveTimer);
+        hideRemoveTimer = setTimeout(() => {
             const el = document.getElementById('typing_indicator_plus_minus');
-            if (el) el.remove();
+            if (el?.classList.contains('hiding')) el.remove();
         }, 250);
     }
 }
@@ -1253,6 +1114,7 @@ let previewBox = null;
 // ===== Per-character / per-persona texts (user/files, not settings.json) =====
 const TEXTS_FILE = 'typing-indicator-texts.json';
 let customTexts = { version: 1, characters: {}, personas: {} };
+let customTextsLoaded = false; // false: the file could not be read, so saving would wipe it
 let customTextsSaveTimer = null;
 let draftedCharAvatar = null; // group chat: the member about to speak
 let syncCustomTextUI = () => { };
@@ -1260,15 +1122,24 @@ let syncCustomTextUI = () => { };
 async function loadCustomTexts() {
     try {
         const response = await fetch(`/user/files/${TEXTS_FILE}`, { cache: 'no-store' });
-        if (!response.ok) return;
+        if (response.status === 404) {
+            customTextsLoaded = true; // nothing saved yet
+            return;
+        }
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const data = await response.json();
         customTexts = { version: 1, characters: data.characters || {}, personas: data.personas || {} };
+        customTextsLoaded = true;
     } catch (error) {
         console.warn('[TIP+-] Could not read per-character texts', error);
     }
 }
 
 function saveCustomTexts() {
+    if (!customTextsLoaded) {
+        toastr.error('전용 문구 파일을 읽지 못해서 저장하지 않았어요');
+        return;
+    }
     clearTimeout(customTextsSaveTimer);
     customTextsSaveTimer = setTimeout(async () => {
         const bytes = new TextEncoder().encode(JSON.stringify(customTexts, null, 2));
@@ -1294,23 +1165,18 @@ function getCurrentCharKey() {
     return this_chid !== undefined ? (characters[this_chid]?.avatar ?? null) : null;
 }
 
+/**
+ * Character whose own texts the settings inputs edit: none in a group chat,
+ * where the inputs show and edit the shared texts.
+ * @returns {string|null}
+ */
+function getEditableCharKey() {
+    return selected_group ? null : getCurrentCharKey();
+}
+
 /** @returns {string|null} avatar file of the current persona */
 function getCurrentPersonaKey() {
     return user_avatar || null;
-}
-
-/**
- * Character shown in the preview when no chat is open:
- * Seraphina if installed, otherwise the system name with an initial avatar.
- * @returns {{name: string, avatar: string}|null} null when a chat is open
- */
-function getPreviewCharacter() {
-    if (this_chid !== undefined || selected_group) return null;
-    const sera = characters.find(c => c.avatar === 'default_Seraphina.png')
-        ?? characters.find(c => c.name === 'Seraphina');
-    return sera
-        ? { name: sera.name, avatar: `/thumbnail?type=avatar&file=${encodeURIComponent(sera.avatar)}`, key: sera.avatar }
-        : { name: name2, avatar: '', key: null };
 }
 
 /**
@@ -1330,7 +1196,6 @@ function refreshPreview() {
     const items = [{ isUser: false, isThinking: false }];
     if (settings.showThinking) items.push({ isUser: false, isThinking: true });
     if (settings.userTypingEnabled) items.push({ isUser: true, isThinking: false });
-    const previewChar = getPreviewCharacter();
 
     previewBox.replaceChildren(...items.map(({ isUser, isThinking }) => {
         const el = document.createElement('div');
@@ -1343,7 +1208,7 @@ function refreshPreview() {
         const glow = isUser ? (settings.userGlowColor || '#5cb85c') : settings.glowColor;
         el.style.setProperty('--indicator-glow', settings.glowEnabled !== false ? glow : 'transparent');
         applyOptionVars(el, settings, isUser);
-        el.innerHTML = generateIndicatorHTML(settings, isUser, isThinking, isUser ? null : previewChar);
+        el.innerHTML = generateIndicatorHTML(settings, isUser, isThinking, true);
         return el;
     }));
 }
@@ -1418,7 +1283,7 @@ function addExtensionSettings(settings) {
         return wrapper;
     };
 
-    const createNumberInput = (label, value, placeholder, onChange, step = '1') => {
+    const createNumberInput = (label, value, placeholder, onChange, step = '1', max = '') => {
         const row = document.createElement('div');
         row.classList.add('typing-setting-row');
         const lbl = document.createElement('label');
@@ -1428,6 +1293,7 @@ function addExtensionSettings(settings) {
         input.classList.add('text_pole');
         input.value = value;
         input.min = '0';
+        if (max) input.max = max;
         input.step = step;
         input.placeholder = placeholder;
         input.addEventListener('input', () => { onChange(Number(input.value)); saveSettingsDebounced(); refreshPreview(); });
@@ -1549,7 +1415,7 @@ function addExtensionSettings(settings) {
     inlineDrawerContent.append(charDrawer.drawer);
 
     const charOwnRow = createCheckbox('', false, v => {
-        const key = getCurrentCharKey();
+        const key = getEditableCharKey();
         if (!key) return;
         if (v) customTexts.characters[key] = { typing: settings.customText, thinking: settings.customThinkingText };
         else delete customTexts.characters[key];
@@ -1568,7 +1434,7 @@ function addExtensionSettings(settings) {
     charTextInput.value = settings.customText;
     charTextInput.placeholder = '{{char}} 입력 중...';
     charTextInput.addEventListener('input', () => {
-        const own = customTexts.characters[getCurrentCharKey()];
+        const own = customTexts.characters[getEditableCharKey()];
         if (own) { own.typing = charTextInput.value; saveCustomTexts(); }
         else { settings.customText = charTextInput.value; saveSettingsDebounced(); }
         refreshPreview();
@@ -1597,7 +1463,7 @@ function addExtensionSettings(settings) {
     charThinkingTextInput.value = settings.customThinkingText || '{{char}} 생각 중...';
     charThinkingTextInput.placeholder = '{{char}} 생각 중...';
     charThinkingTextInput.addEventListener('input', () => {
-        const own = customTexts.characters[getCurrentCharKey()];
+        const own = customTexts.characters[getEditableCharKey()];
         if (own) { own.thinking = charThinkingTextInput.value; saveCustomTexts(); }
         else { settings.customThinkingText = charThinkingTextInput.value; saveSettingsDebounced(); }
         refreshPreview();
@@ -1663,7 +1529,7 @@ function addExtensionSettings(settings) {
 
     syncCustomTextUI = () => {
         // Character: only in a 1:1 chat
-        const charKey = selected_group ? null : getCurrentCharKey();
+        const charKey = getEditableCharKey();
         const charOwn = charKey ? customTexts.characters[charKey] : null;
         charOwnRow.style.display = charKey ? '' : 'none';
         charOwnRow.querySelector('span').textContent = `${characters[this_chid]?.name ?? ''} 전용`;
@@ -1685,7 +1551,7 @@ function addExtensionSettings(settings) {
     );
 
     userDrawer.content.append(
-        createNumberInput('사라지는 시간 (초)', (settings.userTypingTimeoutMs || 600) / 1000, '0.6', v => settings.userTypingTimeoutMs = Math.round(v * 1000), '0.1')
+        createNumberInput('사라지는 시간 (초)', (settings.userTypingTimeoutMs || 600) / 1000, '0.6', v => settings.userTypingTimeoutMs = v > 0 ? Math.round(Math.min(v, 30) * 1000) : 600, '0.1', '30')
     );
 
     // User Sound settings
@@ -1738,7 +1604,7 @@ function addExtensionSettings(settings) {
     borderOptions.classList.add('tip-sub-options');
     borderOptions.style.display = settings.borderEnabled ? '' : 'none';
     borderOptions.append(
-        track('borderWidth', createNumberInput('두께 (px)', settings.borderWidth ?? 1, '1', v => settings.borderWidth = v)),
+        track('borderWidth', createNumberInput('두께 (px)', settings.borderWidth ?? 1, '1', v => settings.borderWidth = Math.min(Math.max(v || 0, 0), 20), '1', '20')),
         track('borderStyle', createSelect('모양', [
             { value: 'solid', label: '실선' },
             { value: 'dotted', label: '점선' },
@@ -1799,17 +1665,36 @@ function addExtensionSettings(settings) {
 
     colorDrawer.append(colorDrawerHeader, colorDrawerContent);
 
-    // Helper for square color input (key: the setting it edits, for the reset button)
+    // Color picker, the same one ST's theme settings use (key: the setting it edits, for the reset button)
     const colorInputs = new Map();
+    // '#b1bdc4' and 'rgba(177, 189, 196, 1)' are the same color: let the canvas write both one way
+    const colorCtx = document.createElement('canvas').getContext('2d');
+    const sameColor = (a, b) => {
+        colorCtx.fillStyle = '#000'; colorCtx.fillStyle = a; const x = colorCtx.fillStyle;
+        colorCtx.fillStyle = '#000'; colorCtx.fillStyle = b;
+        return x === colorCtx.fillStyle;
+    };
     const createSquareColor = (value, onChange, extraClass = '', key = '') => {
-        const input = document.createElement('input');
-        input.type = 'color';
-        input.value = value;
-        input.className = extraClass;
-        input.style.cssText = 'width:36px;height:36px;border-radius:4px;border:2px solid rgba(255,255,255,0.15);cursor:pointer;padding:0;background:transparent;';
-        input.addEventListener('input', () => { onChange(input.value); saveSettingsDebounced(); refreshPreview(); });
-        if (key) colorInputs.set(key, input);
-        return input;
+        const picker = document.createElement('toolcool-color-picker');
+        if (extraClass) picker.className = extraClass;
+        picker.setAttribute('button-width', '36px');
+        picker.setAttribute('button-height', '36px');
+        let current = value;
+        const setColor = (color) => {
+            current = color;
+            picker.setAttribute('color', color);
+            onChange(color);
+        };
+        picker.setAttribute('color', value);
+        // The picker also fires 'change' (later) when the color is set from code; only a new color counts
+        picker.addEventListener('change', (/** @type {CustomEvent} */ evt) => {
+            if (sameColor(evt.detail.rgba, current)) return;
+            current = evt.detail.rgba;
+            onChange(current);
+            saveSettingsDebounced(); refreshPreview();
+        });
+        if (key) colorInputs.set(key, { setColor });
+        return picker;
     };
 
     // Helper for color row with grid
@@ -1820,7 +1705,7 @@ function addExtensionSettings(settings) {
         lbl.style.cssText = 'font-size:12px;opacity:0.9;';
         lbl.textContent = label;
         const colorBox = document.createElement('div');
-        colorBox.style.cssText = 'display:flex;gap:6px;';
+        colorBox.style.cssText = 'display:flex;align-items:center;gap:6px;';
         colors.forEach(c => colorBox.appendChild(c));
         row.append(lbl, colorBox);
         return row;
@@ -1837,12 +1722,34 @@ function addExtensionSettings(settings) {
     const userGlow1 = createSquareColor(settings.userGlowColor || '#5cb85c', v => settings.userGlowColor = v, '', 'userGlowColor');
     glowColorBox.append(createColorRow('사용자 빛', [userGlow1]));
 
-    // Border colors
+    // Border colors: a "테마" box swaps the picker for the theme's border color
+    const themeToggles = new Map();
+    const createThemeToggle = (key, picker) => {
+        const wrapper = document.createElement('label');
+        wrapper.classList.add('checkbox_label');
+        wrapper.style.cssText = 'font-size:12px;';
+        const input = document.createElement('input');
+        input.type = 'checkbox';
+        input.checked = !!settings[key];
+        picker.style.display = input.checked ? 'none' : '';
+        input.addEventListener('change', () => {
+            settings[key] = input.checked;
+            picker.style.display = input.checked ? 'none' : '';
+            saveSettingsDebounced(); refreshPreview();
+        });
+        const span = document.createElement('span');
+        span.textContent = '테마';
+        wrapper.append(input, span);
+        themeToggles.set(key, input);
+        return wrapper;
+    };
+    const charBorderPicker = createSquareColor(settings.charBorderColor || '#b1bdc4', v => settings.charBorderColor = v, '', 'charBorderColor');
+    const userBorderPicker = createSquareColor(settings.userBorderColor || '#b1bdc4', v => settings.userBorderColor = v, '', 'userBorderColor');
     const borderColorBox = document.createElement('div');
     borderColorBox.style.display = settings.borderEnabled ? '' : 'none';
     borderColorBox.append(
-        createColorRow('캐릭터 테두리', [createSquareColor(settings.charBorderColor || '#b1bdc4', v => settings.charBorderColor = v, '', 'charBorderColor')]),
-        createColorRow('사용자 테두리', [createSquareColor(settings.userBorderColor || '#b1bdc4', v => settings.userBorderColor = v, '', 'userBorderColor')]),
+        createColorRow('캐릭터 테두리', [createThemeToggle('charBorderTheme', charBorderPicker), charBorderPicker]),
+        createColorRow('사용자 테두리', [createThemeToggle('userBorderTheme', userBorderPicker), userBorderPicker]),
     );
     colorDrawerContent.append(borderColorBox);
 
@@ -1901,7 +1808,7 @@ function addExtensionSettings(settings) {
         'bgEnabled', 'textColorEnabled', 'nameGradient',
     ];
     const COLOR_KEYS = [
-        'glowColor', 'glowColor2', 'userGlowColor', 'userGlowColor2',
+        'glowColor', 'userGlowColor',
         'charBorderColor', 'userBorderColor', 'charBgColor', 'userBgColor',
         'charTextColor', 'userTextColor',
         'charNameColor', 'charNameColor2', 'userNameColor', 'userNameColor2',
@@ -1927,15 +1834,12 @@ function addExtensionSettings(settings) {
             }
         }
         for (const key of COLOR_KEYS) {
-            const input = colorInputs.get(key);
-            if (input) {
-                input.value = defaultSettings[key];
-                input.dispatchEvent(new Event('input'));
-            } else {
-                settings[key] = defaultSettings[key]; // second glow colors: no input
-            }
+            colorInputs.get(key)?.setColor(defaultSettings[key]);
         }
-        settings.glowGradient = defaultSettings.glowGradient;
+        for (const [key, input] of themeToggles) {
+            input.checked = defaultSettings[key];
+            input.dispatchEvent(new Event('change'));
+        }
 
         // Indicator already showing in the chat
         const live = document.getElementById('typing_indicator_plus_minus');
@@ -1994,14 +1898,26 @@ function addExtensionSettings(settings) {
     const customSoundInput = document.createElement('input');
     customSoundInput.type = 'file';
     customSoundInput.accept = 'audio/*';
+    let soundUploadId = 0; // a newer pick or 지우기 makes an unfinished upload stale
     customSoundInput.addEventListener('change', async (e) => {
         const file = e.target.files[0];
+        if (file && !file.type.startsWith('audio/')) {
+            toastr.warning('오디오 파일만 쓸 수 있어요');
+            customSoundInput.value = '';
+            return;
+        }
         if (file) {
+            const uploadId = ++soundUploadId;
             const reader = new FileReader();
             reader.onload = async (event) => {
                 try {
+                    const newPath = await saveCustomSoundFile(event.target.result, file.name);
+                    if (uploadId !== soundUploadId) {
+                        deleteUserFile(newPath);
+                        return;
+                    }
                     const oldPath = settings.customSoundPath;
-                    settings.customSoundPath = await saveCustomSoundFile(event.target.result, file.name);
+                    settings.customSoundPath = newPath;
                     settings.customSoundFile = null;
                     if (oldPath && oldPath !== settings.customSoundPath) deleteUserFile(oldPath);
                     audioCache.custom = loadCustomSound(settings.customSoundPath);
@@ -2019,6 +1935,7 @@ function addExtensionSettings(settings) {
     customSoundClear.textContent = '지우기';
     customSoundClear.classList.add('menu_button');
     customSoundClear.addEventListener('click', () => {
+        soundUploadId++;
         deleteUserFile(settings.customSoundPath);
         settings.customSoundPath = null;
         settings.customSoundFile = null;
@@ -2062,10 +1979,6 @@ function addExtensionSettings(settings) {
         })
     );
 
-    soundDrawer.content.append(
-        createCheckbox('그룹 채팅 (실험)', settings.groupChatSupport, v => settings.groupChatSupport = v)
-    );
-
     // Apply mobile mode on load
     updateMobileMode(settings.mobileMode);
 
@@ -2089,10 +2002,8 @@ function updateMobileMode(enabled) {
  * @returns {string} Avatar URL or empty string
  */
 function getUserAvatar() {
-    // Try to get from user_avatar global
     if (user_avatar && typeof user_avatar === 'string') {
-        // user_avatar contains just the filename, need to build full path
-        return `/User Avatars/${user_avatar}`;
+        return getThumbnailUrl('persona', user_avatar);
     }
 
     // Try to get from user's last message
@@ -2117,11 +2028,11 @@ function showUserTypingIndicator(event) {
 
     // Skip rendering indicator if it's a non-typing key
     if (event) {
-        const key = event.key;
+        const key = event.key ?? '';
         const nonTypingKeys = ['Shift', 'Control', 'Alt', 'Meta', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown',
             'Home', 'End', 'PageUp', 'PageDown', 'CapsLock', 'NumLock', 'ScrollLock',
             'Escape', 'Tab', 'Insert', 'PrintScreen'];
-        if (nonTypingKeys.includes(key) || (key.startsWith('F') && key.length <= 3)) {
+        if (nonTypingKeys.includes(key) || /^F\d{1,2}$/.test(key)) {
             return;
         }
     }
@@ -2147,7 +2058,9 @@ function showUserTypingIndicator(event) {
         indicator = document.createElement('div');
         indicator.id = 'typing_indicator_user';
         const alignClass = settings.userRightAlign ? 'right-aligned' : '';
-        indicator.className = `typing_indicator_plus_minus typing-user-indicator typing-position-${settings.position} typing-style-${settings.style} ${getOptionClasses(settings)} ${alignClass} visible`;
+        // Floating is for the character indicator only: this one already sits right above the input
+        const positionClass = settings.position === 'floating' ? '' : `typing-position-${settings.position}`;
+        indicator.className = `typing_indicator_plus_minus typing-user-indicator ${positionClass} typing-style-${settings.style} typing-theme-${settings.animationTheme} ${getOptionClasses(settings)} ${alignClass} visible`;
         applyOptionVars(indicator, settings, true);
         indicator.innerHTML = htmlContent;
 
@@ -2161,6 +2074,7 @@ function showUserTypingIndicator(event) {
         const sendForm = document.getElementById('send_form');
         if (sendForm) {
             sendForm.parentNode.insertBefore(indicator, sendForm);
+            placeFloatingIndicator();
         }
     }
 
@@ -2179,7 +2093,10 @@ function hideUserTypingIndicator() {
         userTypingTimeout = null;
     }
     const el = document.getElementById('typing_indicator_user');
-    if (el) el.remove();
+    if (el) {
+        el.remove();
+        placeFloatingIndicator();
+    }
 }
 
 // Initialize
@@ -2192,17 +2109,14 @@ function hideUserTypingIndicator() {
 
     const showEvents = [event_types.GENERATION_AFTER_COMMANDS];
     const hideEvents = [event_types.GENERATION_STOPPED, event_types.GENERATION_ENDED, event_types.CHAT_CHANGED];
-    const chunkEvents = [event_types.CHARACTER_MESSAGE_RENDERED];
 
     showEvents.forEach(e => eventSource.on(e, showTypingIndicator));
     hideEvents.forEach(e => {
         eventSource.on(e, () => {
-            typingCharacters.clear();
             hideTypingIndicator();
             refreshPreview();
         });
     });
-    chunkEvents.forEach(e => eventSource.on(e, handleMessageChunk));
 
     // Streaming token event - trigger sounds when streaming starts
     eventSource.on(event_types.STREAM_TOKEN_RECEIVED, handleStreamToken);
@@ -2217,6 +2131,11 @@ function hideUserTypingIndicator() {
     eventSource.on(event_types.CHAT_CHANGED, () => { draftedCharAvatar = null; syncCustomTextUI(); refreshPreview(); });
     eventSource.on(event_types.PERSONA_CHANGED, () => { syncCustomTextUI(); refreshPreview(); });
     eventSource.on(event_types.GROUP_MEMBER_DRAFTED, (chId) => { draftedCharAvatar = characters[chId]?.avatar ?? null; });
+    eventSource.on(event_types.CHARACTER_DELETED, ({ character }) => {
+        if (!character?.avatar || !customTexts.characters[character.avatar]) return;
+        delete customTexts.characters[character.avatar];
+        saveCustomTexts();
+    });
 
     // User typing indicator - listen to keydown events (for backspace detection)
     const textarea = document.getElementById('send_textarea');

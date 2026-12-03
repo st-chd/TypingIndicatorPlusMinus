@@ -33,8 +33,7 @@
     transform: translateY(4px);
 }
 
-.typing_indicator_plus_minus.paused .typing-dots-container,
-.typing_indicator_plus_minus.paused .discord-dots {
+.typing_indicator_plus_minus.paused .typing-dots-container {
     opacity: 0.3;
 }
 
@@ -51,15 +50,18 @@
 
 .typing-position-floating {
     position: fixed;
-    bottom: 80px;
+    /* ST puts a transform on <html> in Chromium, so fixed boxes are placed against <html>,
+       whose height is 0: anchor from the top with the window height, not with bottom */
+    top: calc(var(--doc-height, 100dvh) - var(--tip-float-offset, 80px));
+    bottom: auto;
     left: 50%;
-    transform: translateX(-50%) translateY(8px);
+    transform: translate(-50%, -100%) translateY(8px);
     margin: 0;
     z-index: 9999;
 }
 
 .typing-position-floating.visible {
-    transform: translateX(-50%) translateY(0);
+    transform: translate(-50%, -100%);
 }
 
 /* === Content Wrapper === */
@@ -75,6 +77,21 @@
     border: 1px solid rgba(255, 255, 255, 0.08);
     box-shadow: 0 4px 20px rgba(0, 0, 0, 0.25), 0 0 10px var(--indicator-glow, transparent);
     transition: box-shadow 0.3s ease;
+    max-width: 100%;
+    box-sizing: border-box;
+}
+
+/* A long text without spaces wraps instead of running out of the chat */
+.typing-content-wrapper span,
+.typing-bubble,
+.typing-bouncing-content,
+.typing-discord-content {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.tip-preview .typing_indicator_plus_minus {
+    max-width: 100%;
 }
 
 /* === Avatar === */
@@ -156,6 +173,58 @@
 
 .typing-dots-container svg {
     display: block;
+}
+
+/* Dot animation per theme (smooth is the default) */
+.typing-dots-container circle {
+    animation: tip-dot-smooth 1.4s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+
+.typing-dots-container .typing-dot-2 {
+    animation-delay: 0.15s;
+}
+
+.typing-dots-container .typing-dot-3 {
+    animation-delay: 0.3s;
+}
+
+.typing-theme-playful .typing-dots-container circle {
+    animation-name: tip-dot-playful;
+    animation-duration: 0.7s;
+    animation-timing-function: cubic-bezier(0.68, -0.55, 0.265, 1.55);
+}
+
+.typing-theme-minimal .typing-dots-container circle {
+    animation-name: tip-dot-minimal;
+    animation-duration: 1.8s;
+    animation-timing-function: ease-in-out;
+}
+
+.typing-theme-wave .typing-dots-container circle {
+    animation-name: tip-dot-wave;
+    animation-duration: 1s;
+    animation-timing-function: ease-in-out;
+}
+
+@keyframes tip-dot-smooth {
+    0%, 100% { opacity: 0.2; transform: scale(1); }
+    50% { opacity: 1; transform: scale(1.1); }
+}
+
+@keyframes tip-dot-playful {
+    0%, 100% { transform: translateY(0) scale(1); }
+    50% { transform: translateY(-6px) scale(1.15); }
+}
+
+@keyframes tip-dot-minimal {
+    0%, 100% { opacity: 0.3; }
+    50% { opacity: 0.9; }
+}
+
+@keyframes tip-dot-wave {
+    0%, 100% { transform: translateY(0); }
+    25% { transform: translateY(-5px); }
+    75% { transform: translateY(2px); }
 }
 
 /* === Text === */
@@ -240,52 +309,9 @@
     gap: 8px;
 }
 
-.typing-style-discord .discord-dots {
-    display: flex;
-    gap: 3px;
-}
-
-.typing-style-discord .discord-dots span {
-    width: 7px;
-    height: 7px;
-    background: #72767d;
-    border-radius: 50%;
-    animation: discordDot 1.4s ease-in-out infinite;
-}
-
-.typing-style-discord .discord-dots span:nth-child(1) {
-    animation-delay: 0s;
-}
-
-.typing-style-discord .discord-dots span:nth-child(2) {
-    animation-delay: 0.2s;
-}
-
-.typing-style-discord .discord-dots span:nth-child(3) {
-    animation-delay: 0.4s;
-}
-
-@keyframes discordDot {
-
-    0%,
-    100% {
-        transform: translateY(0);
-        opacity: 0.4;
-    }
-
-    50% {
-        transform: translateY(-3px);
-        opacity: 1;
-    }
-}
-
 .typing-style-discord .typing-text-discord {
     font-size: 12px;
     color: #b9bbbe;
-}
-
-.typing-style-discord .typing-text-discord strong {
-    color: #fff;
 }
 
 .typing-style-discord .typing-avatar {
@@ -312,9 +338,9 @@
 }
 
 /* === Settings Panel === */
-/* When SillyTavern opens the drawer, apply our flex layout */
-.inline-drawer-content[style*="display: block"],
-.inline-drawer-content[style*="display:block"] {
+/* When SillyTavern opens our drawer, apply our flex layout (only ours: other drawers keep theirs) */
+.inline-drawer-content.tip-settings[style*="display: block"],
+.inline-drawer-content.tip-settings[style*="display:block"] {
     display: flex !important;
     flex-direction: column;
     gap: 10px;
@@ -408,7 +434,9 @@
     }
 
     .typing-indicator-mobile-mode .typing-position-floating {
-        bottom: 60px;
+        --tip-float-offset: 60px;
+        bottom: auto;
+        margin: 0;
         left: 50%;
         right: auto;
         max-width: calc(100vw - 20px);
@@ -427,11 +455,6 @@
 
     .typing-indicator-mobile-mode .typing-style-discord .typing-text-discord {
         font-size: 11px;
-    }
-
-    .typing-indicator-mobile-mode .typing-style-discord .discord-dots span {
-        width: 6px;
-        height: 6px;
     }
 
     .typing-indicator-mobile-mode .typing-theme-playful .typing-content-wrapper {
@@ -486,7 +509,9 @@
     }
 
     .typing-indicator-mobile-mode .typing-position-floating {
-        bottom: 50px;
+        --tip-float-offset: 50px;
+        bottom: auto;
+        margin: 0;
     }
 
     .typing-indicator-mobile-mode .typing-style-bouncing_dots .typing-bouncing-wrapper {
@@ -566,7 +591,9 @@
     }
 
     .typing-indicator-mobile-mode .typing-position-floating {
-        bottom: 40px;
+        --tip-float-offset: 40px;
+        bottom: auto;
+        margin: 0;
     }
 }
 
@@ -581,17 +608,18 @@
         transform: none !important;
     }
 
+    /* Floating needs its transform to stay centered */
+    .typing_indicator_plus_minus.typing-position-floating,
+    .typing_indicator_plus_minus.typing-position-floating.visible {
+        transform: translate(-50%, -100%) !important;
+    }
+
     .typing-avatar.pulsing {
         animation: none;
     }
 
     .typing-theme-playful .typing-content-wrapper {
         animation: none;
-    }
-
-    .typing-style-discord .discord-dots span {
-        animation: none;
-        opacity: 0.7;
     }
 
     .typing-dots-container svg circle {
@@ -748,8 +776,7 @@
     color: var(--tip-text);
 }
 
-.typing_indicator_plus_minus.tip-custom-text.typing-style-discord .typing-text-discord,
-.typing_indicator_plus_minus.tip-custom-text.typing-style-discord .typing-text-discord strong {
+.typing_indicator_plus_minus.tip-custom-text.typing-style-discord .typing-text-discord {
     color: var(--tip-text);
 }
 
@@ -776,4 +803,11 @@
     margin: 0 8px 0 auto;
     padding: 2px 10px;
     font-size: 12px;
+}
+
+/* Floating: the mobile margin/bottom rules above must not apply (bottom would stretch the box) */
+.typing_indicator_plus_minus.typing-position-floating,
+.typing-indicator-mobile-mode .typing_indicator_plus_minus.typing-position-floating {
+    bottom: auto;
+    margin: 0;
 }

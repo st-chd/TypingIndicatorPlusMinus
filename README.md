@@ -1,9 +1,48 @@
-# Typing Indicator+- ✨
+# Typing Indicator+-
+
+캐릭터가 답장을 쓰는 동안 채팅 아래에 "입력 중..." 표시를 띄워 주는 SillyTavern 확장입니다.
+
+Loggo의 [Typing Indicator+](https://github.com/Loggo-presets/TypingIndicatorPlus)을 가져와 고친 버전입니다. 라이선스는 원본과 같은 AGPL-3.0입니다([LICENSE](LICENSE)).
+
+## 설치
+
+SillyTavern의 확장 메뉴에서 **Install Extension**을 누르고 아래 주소를 넣으면 됩니다.
+
+```
+https://github.com/st-chd/TypingIndicatorPlusMinus
+```
+
+원본 Typing Indicator+와 같이 켜 두지 마세요. 원본을 사용중이라면 원본을 삭제 후 이 확장을 설치하세요. 이 경우 원본 설정을 처음 한 번 그대로 가져옵니다.
+
+## 변경 사항
+
+- 설정 화면을 한국어로 바꿨습니다.
+- 설정 화면 위쪽에 미리보기가 있습니다. 지금 연 채팅의 캐릭터로 보여 줍니다.
+- 효과에 그림자 끄기, 테두리(두께,모양,색), 배경색, 글자색을 넣었습니다. 색은 캐릭터와 사용자를 따로 정합니다.
+- 말풍선 스타일에 바깥 배경을 투명하게 하는 옵션을 넣었습니다. 사용자 표시를 오른쪽에 둘 때는 말풍선 꼬리도 오른쪽으로 갑니다.
+- 고른 스타일에서 동작하지 않는 옵션은 숨깁니다.
+- 효과 제목 옆의 초기화 버튼을 누르면 효과 설정을 처음 값으로 되돌립니다.
+- 입력 중 문구를 캐릭터별, 페르소나별로 따로 정할 수 있습니다.
+- 직접 고른 소리 파일을 `user/files`에 저장합니다. 소리 파일을 고르고 지우는 버튼도 고쳤습니다.
+- 확장 관리 화면의 데이터 정리 버튼(빗자루 아이콘)으로 이 확장의 데이터를 지울 수 있습니다.
+
+## 크레딧
+
+- [Typing Indicator](https://github.com/SillyTavern/Extension-TypingIndicator): Cohee1207
+- [Typing Indicator+](https://github.com/Loggo-presets/TypingIndicatorPlus): Loggo
+- Typing Indicator+-: CH
+
+`sounds/` 폴더의 소리 파일은 Typing Indicator+ 그대로입니다. 출처와 라이선스는 원본을 따릅니다.
+
+---
+모든 수정사항은 Claude로 이루어졌습니다.
+
+<details>
+<summary><b>이 항목은 Typing Indicator+의 원본 README입니다.</b></summary>
+
+# Typing Indicator+ ✨
 
 An enhanced typing indicator extension for SillyTavern with multiple visual styles, sound effects, and extensive customization options.
-
-> **Typing Indicator+-** is a modified version of [Typing Indicator+](https://github.com/Loggo-presets/TypingIndicatorPlus) v4.0.0 by Loggo, forked by CH on 2026-12-03.
-> It is released under the same license, AGPL-3.0 (see [LICENSE](LICENSE)).
 
 ---
 
@@ -53,7 +92,7 @@ Choose from **7 unique styles** to match your chat aesthetic:
 ### Option 1: Install from URL (Recommended)
 1. Open SillyTavern → **Extensions** panel
 2. Click **Install Extension**
-3. Paste: `https://github.com/st-chd/TypingIndicatorPlusMinus`
+3. Paste: `https://github.com/Loggo-presets/TypingIndicatorPlus`
 
 ### Option 2: Manual Install
 Copy this folder to:
@@ -65,7 +104,7 @@ SillyTavern/public/scripts/extensions/third-party/
 
 ## ⚙️ Settings
 
-Access via **Extensions → Typing Indicator+-**
+Access via **Extensions → Typing Indicator+**
 
 ### General
 | Setting | Description |
@@ -109,9 +148,6 @@ Access via **Extensions → Typing Indicator+-**
 
 ## � Changelog
 
-### Typing Indicator+- (fork by CH)
-- 2026-12-03: Forked from Typing Indicator+ v4.0.0.
-
 ### v3.0.0
 **New Features:**
 - 🧠 Smart Thinking Detection with custom text/icon
@@ -150,12 +186,4 @@ This extension is a fork of **Typing Indicator** by **Cohee1207**.
 - 📦 [Original Repository](https://github.com/SillyTavern/Extension-TypingIndicator)
 
 All credit for the original concept goes to Cohee1207.
-
-### Typing Indicator+
-Typing Indicator+ (styles, animation themes, avatars, sounds and more) was made by **Loggo**.
-
-- 📦 [Typing Indicator+ Repository](https://github.com/Loggo-presets/TypingIndicatorPlus)
-
-### Sounds
-The files in `sounds/` are included as-is from the Typing Indicator+ repository. Their sources and licenses follow that repository.
-
+</details>
